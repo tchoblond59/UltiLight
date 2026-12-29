@@ -1,13 +1,8 @@
-// 
-// 
-// 
-
 #include "Relay.h"
-#include <core/MySensorsCore.h>
 
-void Relay::receive(const MyMessage& message)
+void Relay::receive(const MyMessage &message)
 {
-	if (message.sensor == m_pin)//If concern
+	if (message.sensor == m_pin)
 	{
 		if (message.type == V_STATUS)
 		{
@@ -19,6 +14,7 @@ void Relay::receive(const MyMessage& message)
 			{
 				disable();
 			}
+			report();
 		}
 	}
 }
@@ -29,9 +25,13 @@ void Relay::init(uint8_t pin, bool state)
 	pinMode(m_pin, OUTPUT);
 	m_state = state;
 	if (m_state)
+	{
 		enable();
+	}
 	else
+	{
 		disable();
+	}
 }
 
 void Relay::enable()
@@ -44,4 +44,10 @@ void Relay::disable()
 {
 	m_state = RELAY_OFF;
 	digitalWrite(m_pin, m_state);
+}
+
+void Relay::report()
+{
+	MyMessage message(m_pin, V_STATUS);
+	send(message.set(m_state ? 1 : 0));
 }
