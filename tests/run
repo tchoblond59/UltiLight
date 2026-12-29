@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+bin=$(mktemp)
+trap 'rm -f "$bin"' EXIT
+g++ -std=c++17 -Wall -Wextra -Itests/fakes -Isrc tests/simulation.cpp src/Dimmer.cpp src/I2cBusManager.cpp -o "$bin"
+"$bin"

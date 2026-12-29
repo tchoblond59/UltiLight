@@ -6,18 +6,16 @@
 #include <MySensors.h>
 
 #include "Dimmer.h"
+#include "I2cBusManager.h"
 #include "Relay.h"
 
 Dimmer dimmer1;
 Dimmer dimmer2;
 Relay array_relay[RELAY_COUNT];
 
-void scanI2cBus();
-
 void initI2cAndDimmers()
 {
-	Wire.begin();
-	Wire.setWireTimeout(I2C_TIMEOUT_US, true);
+	dimmerBus.begin();
 
 	dimmer1.init(0x3E, CHILD_ID_DIMMER1, DIMMER1_EEPROM_OFFSET, CHILD_ID_DIMMER1_I2C_STATUS);
 	dimmer2.init(0x3F, CHILD_ID_DIMMER2, DIMMER2_EEPROM_OFFSET, CHILD_ID_DIMMER2_I2C_STATUS);
@@ -29,7 +27,6 @@ void before()
 	Serial.begin(MY_BAUD_RATE);
 	initI2cAndDimmers();
 
-	scanI2cBus();
 	Serial.println(F("DEBUG: forcing all dimmer channels to 50% before MySensors init"));
 	dimmer1.debugForceAllChannels(50, F("Dimmer 1"));
 	dimmer2.debugForceAllChannels(50, F("Dimmer 2"));
@@ -46,29 +43,6 @@ void before()
 	Serial.println(F("DEBUG: continuing startup"));
 }
 #endif
-
-void scanI2cBus()
-{
-#ifdef I2C_SCAN_ON_BOOT
-	Serial.println(F("I2C scan start"));
-	for (uint8_t address = 1; address < 127; address++)
-	{
-		Wire.beginTransmission(address);
-		const uint8_t error = Wire.endTransmission();
-		if (error == 0)
-		{
-			Serial.print(F("I2C device 0x"));
-			if (address < 16)
-			{
-				Serial.print('0');
-			}
-			Serial.println(address, HEX);
-			delay(5);
-		}
-	}
-	Serial.println(F("I2C scan done"));
-#endif
-}
 
 void presentDimmerController(uint8_t first_child_id, const char *name_prefix)
 {
@@ -125,7 +99,6 @@ void setup()
 	Serial.begin(MY_BAUD_RATE);
 #ifndef DEBUG_FORCE_DIMMERS_FULL_ON_BOOT
 	initI2cAndDimmers();
-	scanI2cBus();
 #endif
 
 	pinMode(LED_BUILTIN, OUTPUT);
@@ -154,8 +127,8 @@ void loop()
 
 	if (!initial_values_sent)
 	{
-		dimmer1.reportLevels();
-		dimmer2.reportLevels();
+		dimmer1.update();
+		dimmer2.update();
 		dimmer1.reportConfig(CHILD_ID_DIMMER1_CONFIG);
 		dimmer2.reportConfig(CHILD_ID_DIMMER2_CONFIG);
 		dimmer1.reportI2cStatus(true);
@@ -190,7 +163,7 @@ void loop()
 
 void receive(const MyMessage &message)
 {
-	Serial.println("Receive");
+	if (message.getCommand() != C_SET || message.isEcho()) return;
 	if (dimmer1.handleConfigMsg(message, CHILD_ID_DIMMER1_CONFIG))
 	{
 		return;

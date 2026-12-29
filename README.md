@@ -1,4 +1,4 @@
-# UltiLight V2
+# UltiLight V2.1
 
 Firmware PlatformIO pour une carte **Arduino Uno** utilisée comme noeud
 **MySensors RFM69**. Le noeud pilote deux modules I2C **4CH AC LED Dimmer**
@@ -323,20 +323,58 @@ platformio device monitor
 - Pinout Arduino UNO R3: <https://docs.arduino.cc/resources/pinouts/A000066-full-pinout.pdf>
 - Module I2C 4CH AC LED Dimmer: <https://lectronz.com/products/i2c-4ch-ac-led-dimmer-module>
 
-## Diagnostics dans LaraHome
+## Diagnostics V2.1 et compatibilité V2
 
-Le nœud par défaut est 1. Les enfants 50 (variateur 1, adresse 0x3E) et 51
-(variateur 2, adresse 0x3F) publient chacun un SET V_TEXT toutes les 60 secondes.
-Une erreur peut provoquer un rapport anticipé après un délai minimal de 5 secondes
-depuis le rapport précédent.
+Le firmware annonce `2.1` et garde le plan d’adressage, le format EEPROM et les
+commandes SET de la V2. Le firmware V2 reste disponible au [commit f48e6c9](https://github.com/tchoblond59/UltiLight/tree/f48e6c9).
+Le mode normal ne force aucun niveau au démarrage. La première commande explicite
+d’un canal est appliquée directement, faute de niveau initial connu. Les commandes
+suivantes utilisent le fondu configuré. Après une panne, la dernière consigne en
+attente peut donc être appliquée lors du retour du module. Utiliser V_STATUS à 0
+pour forcer l’arrêt même si le minimum configuré est positif.
 
-- `OK e=49` indique qu’aucune erreur n’a été relevée durant les 60 dernières secondes.
-  Ce statut ne prouve pas qu’une écriture a eu lieu.
-- `ERR c=2 e=49` indique un défaut récent d’acquittement de l’adresse.
-  Le code 3 concerne les données, le code 5 un dépassement du délai.
-- Le compteur non signé de 16 bits appartient au variateur. Il compte les écritures
-  échouées, y compris les tentatives répétées. Il repart à zéro à l’initialisation
-  et après 65 535. Plusieurs rapports peuvent décrire le même incident.
+- Une sonde sans octet de données teste chaque adresse après 15 secondes d’inactivité.
+  Les adresses par défaut sont 0x3E (enfant 50) et 0x3F (enfant 51).
+- Chaque transaction échouée incrémente le compteur d’erreurs du module.
+  Un incident regroupe les échecs consécutifs jusqu’au prochain acquittement.
+  Les délais après 1 à 3, 4 à 10, 11 à 30 puis plus de 30 échecs sont de
+  1, 5, 15 et 60 secondes. Les autres adresses continuent d’être traitées.
+- [I2cBusManager](src/I2cBusManager.cpp) coordonne les récupérations sur timeout.
+  Le délai commun est de 250 ms. Après désactivation de Wire, la procédure
+  libère les lignes, attend SCL et tente jusqu’à neuf impulsions si SDA reste basse.
+  Elle compte une récupération si les deux lignes sont hautes après STOP.
+  Un simple refus d’adresse (code 2) ne déclenche pas cette procédure.
+- V_STATUS et V_PERCENTAGE du canal sont publiés à l’arrivée au niveau acquitté.
+  Un ACK confirme une transaction I²C. La luminosité physique n’est pas mesurée.
 
-Le nom V2 désigne cette génération du projet PlatformIO. La constante RELEASE
-annoncée à MySensors reste 0.1 pour correspondre au firmware fourni.
+### Format des rapports
+
+Toutes les 60 secondes ou après changement de diagnostic (au minimum cinq secondes
+entre rapports), chaque enfant envoie les quatre SET suivants dans l’ordre.
+Les champs complémentaires sont en hexadécimal majuscule, de largeur fixe,
+chiffre de poids fort en premier. La longueur maximale est de 23 octets.
+
+| Type | Exemple | Contenu |
+| --- | --- | --- |
+| 47 V_TEXT | `ERR c=2 e=49` ou `OK e=49` | Format historique, compteur modulo 65 536, erreur en cours ou dans les 60 dernières secondes |
+| 24 V_VAR1 | `D000000010000000102000F` | D, erreurs (8), incidents (8), code courant (2), secondes depuis ACK (4) |
+| 25 V_VAR2 | `U00000E100000000204` | U, secondes de fonctionnement (8), récupérations communes (8), MCUSR (2) |
+| 26 V_VAR3 | `L4BFFFFFF32FFFFFF` | L, consignes puis dernières écritures acquittées, quatre canaux par groupe, deux chiffres par canal |
+
+Le code courant 00 indique une transaction réussie. Le rapport historique peut
+encore indiquer ERR juste après la reprise. Codes 1 à 5 dans l’ordre des erreurs
+Wire (taille, adresse, données, autre, timeout). FFFF signifie qu’aucun ACK n’a été
+reçu, FFFE signifie au moins 65 534 secondes. FF indique un niveau inconnu.
+Les compteurs 32 bits sont réinitialisés au démarrage. MCUSR peut avoir été effacé
+par le bootloader. Zéro signifie cause inconnue. Les indicateurs de reset sont
+lus au démarrage du programme, sans modification de l’EEPROM.
+
+### Validation avant installation
+
+Exécuter `tests/run` avec g++ et `pio run -e uno`. La simulation utilise le code
+des variateurs et du bus avec une horloge et des périphériques simulés.
+Sur un banc isolé, vérifier avant mise en service les deux adresses, la sonde sans
+données, le retour après absence, les niveaux et les rapports radio. Vérifier la
+réception des quatre trames par le contrôleur. Aucun test logiciel ne valide le
+câblage ou la charge réelle. [LaraLight](https://github.com/tchoblond59/LaraLight)
+à partir de 2.4 interprète les deux générations sans changer les capteurs.

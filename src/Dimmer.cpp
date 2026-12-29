@@ -1,25 +1,22 @@
 #include "Dimmer.h"
+#include "I2cBusManager.h"
 #include <EEPROM.h>
 
 void Dimmer::init(uint8_t i2c_address, uint8_t channel_0, int eeprom_offset, uint8_t i2c_status_child_id)
 {
 	m_i2c_address = i2c_address;
 	m_channel_0 = channel_0;
-	m_i2c_error_count = 0;
-	m_last_i2c_recovery = 0;
+	health = I2cHealth{};
+	requested = confirmed = immediate = 0;
 	m_eeprom_offset = eeprom_offset;
 	m_i2c_status_child_id = i2c_status_child_id;
-	m_last_i2c_error_code = 0;
-	m_last_i2c_error = 0;
 	m_last_i2c_status_report = 0;
-	m_i2c_backoff_until = 0;
 	m_last_level_report = 0;
 
 	for (uint8_t channel = 0; channel < CHANNELS; channel++)
 	{
-		m_target_value[channel] = 100;
-		m_last_reported_target[channel] = -1;
-		m_old_value[channel] = 100;
+		m_target_value[channel] = 0;
+		m_old_value[channel] = 0;
 		m_pending_level_report[channel] = false;
 		m_delay_between_change[channel] = DIMMER_DELAY / 100;
 		m_last_change[channel] = millis();
@@ -143,36 +140,66 @@ void Dimmer::reportConfig(uint8_t config_channel_0)
 	}
 }
 
+static char *hexField(char *out, uint32_t value, uint8_t digits)
+{
+	for (uint8_t i = digits; i; --i)
+	{
+		uint8_t digit = value & 15;
+		out[i - 1] = digit < 10 ? '0' + digit : 'A' + digit - 10;
+		value >>= 4;
+	}
+	out[digits] = 0;
+	return out + digits;
+}
+
+void Dimmer::reportTelemetry()
+{
+	static_assert(MAX_PAYLOAD_SIZE >= 23, "UltiLight telemetry needs 23 bytes");
+	char data[24];
+	data[0] = 'D';
+	char *p = hexField(data + 1, health.errors, 8);
+	p = hexField(p, health.incidents, 8);
+	p = hexField(p, health.code, 2);
+	hexField(p, health.age(millis()), 4);
+	MyMessage msg(m_i2c_status_child_id, V_VAR1);
+	send(msg.set(data));
+
+	data[0] = 'U';
+	p = hexField(data + 1, dimmerBus.uptime(), 8);
+	p = hexField(p, dimmerBus.recoveries, 8);
+	hexField(p, resetFlags, 2);
+	msg.setType(V_VAR2);
+	send(msg.set(data));
+
+	data[0] = 'L';
+	p = data + 1;
+	for (uint8_t i = 0; i < CHANNELS; ++i)
+		p = hexField(p, requested & (1 << i) ? m_target_value[i] : 255, 2);
+	for (uint8_t i = 0; i < CHANNELS; ++i)
+		p = hexField(p, confirmed & (1 << i) ? m_old_value[i] : 255, 2);
+	msg.setType(V_VAR3);
+	send(msg.set(data));
+}
+
 void Dimmer::reportI2cStatus(bool force)
 {
-	const unsigned long now = millis();
-	if (!force && now - m_last_i2c_status_report < I2C_STATUS_REPORT_INTERVAL_MS)
-	{
-		return;
-	}
+	const uint32_t now = millis();
+	const uint32_t elapsed = now - m_last_i2c_status_report;
+	if (!force && elapsed < I2C_STATUS_REPORT_INTERVAL_MS &&
+		(!health.changed || elapsed < I2C_ERROR_REPORT_COOLDOWN_MS)) return;
 
+	// Preserve the 16-bit V2 counter on V_TEXT. D carries the full counter.
 	char status[24];
-	if (m_last_i2c_error != 0 && now - m_last_i2c_error < I2C_STATUS_REPORT_INTERVAL_MS)
-	{
-		snprintf(status, sizeof(status), "ERR c=%u e=%u", m_last_i2c_error_code, m_i2c_error_count);
-	}
+	if (health.code || health.recent(now))
+		snprintf(status, sizeof(status), "ERR c=%u e=%u", (unsigned)health.lastErrorCode, (unsigned)(uint16_t)health.errors);
 	else
-	{
-		snprintf(status, sizeof(status), "OK e=%u", m_i2c_error_count);
-	}
+		snprintf(status, sizeof(status), "OK e=%u", (unsigned)(uint16_t)health.errors);
 
 	MyMessage message(m_i2c_status_child_id, V_TEXT);
 	send(message.set(status));
 	m_last_i2c_status_report = now;
-}
-
-void Dimmer::reportLevels()
-{
-	for (uint8_t channel = 0; channel < CHANNELS; channel++)
-	{
-		sendLevelValue(channel);
-		wait(50);
-	}
+	health.changed = false;
+	reportTelemetry();
 }
 
 void Dimmer::reportPendingLevels(unsigned long min_interval_ms)
@@ -209,22 +236,14 @@ void Dimmer::setLevel(uint8_t channel, int16_t level, bool no_delay, bool allow_
 		level = clampToChannelRange(channel, level);
 	}
 
-	if (no_delay)
-	{
-		if (set(channel, level))
-		{
-			m_old_value[channel] = level;
-		}
-	}
+	m_target_value[channel] = level;
+	requested |= 1 << channel;
+	m_pending_level_report[channel] = false;
+	// Defer all I2C traffic to update(), even when receiving during a radio wait.
+	if (no_delay || !(confirmed & (1 << channel)) || level == m_old_value[channel])
+		immediate |= 1 << channel;
 	else
-	{
-		m_target_value[channel] = level;
-	}
-
-	if (m_last_reported_target[channel] != m_target_value[channel])
-	{
-		m_pending_level_report[channel] = true;
-	}
+		immediate &= ~(1 << channel);
 }
 
 void Dimmer::enableDimmerTime(uint8_t channel)
@@ -263,7 +282,7 @@ void Dimmer::setMinValue(uint8_t channel, int16_t value)
 		m_max_light_value[channel] = value;
 		saveConfigValue(channel, V_VAR3);
 	}
-	m_target_value[channel] = clampToChannelRange(channel, m_target_value[channel]);
+	if (m_target_value[channel] > 0) m_target_value[channel] = clampToChannelRange(channel, m_target_value[channel]);
 	saveConfigValue(channel, V_VAR2);
 }
 
@@ -281,7 +300,7 @@ void Dimmer::setMaxValue(uint8_t channel, int16_t value)
 		m_min_light_value[channel] = value;
 		saveConfigValue(channel, V_VAR2);
 	}
-	m_target_value[channel] = clampToChannelRange(channel, m_target_value[channel]);
+	if (m_target_value[channel] > 0) m_target_value[channel] = clampToChannelRange(channel, m_target_value[channel]);
 	saveConfigValue(channel, V_VAR3);
 }
 
@@ -343,49 +362,44 @@ void Dimmer::debugForceAllChannels(uint8_t level, const __FlashStringHelper *nam
 		else
 		{
 			Serial.print(F("I2C FAIL code="));
-			Serial.print(m_last_i2c_error_code);
+			Serial.print(health.code);
 			Serial.print(F(" errors="));
-			Serial.println(m_i2c_error_count);
+			Serial.println(health.errors);
 		}
 	}
 }
 
 void Dimmer::update()
 {
-	for (uint8_t channel = 0; channel < CHANNELS; channel++)
+	const uint32_t now = millis();
+	if (!health.ready(now)) return;
+	bool pending = false;
+	for (uint8_t channel = 0; channel < CHANNELS; ++channel)
 	{
-		if (m_target_value[channel] != m_old_value[channel])
+		const uint8_t bit = 1 << channel;
+		if (!(requested & bit)) continue;
+		const int16_t target = m_target_value[channel];
+		int16_t next = target;
+		if ((confirmed & bit) && !(immediate & bit))
 		{
+			if (target == m_old_value[channel]) continue;
 			if (m_enable_dimmer_delay[channel] && m_delay_between_change[channel] > 0)
 			{
-				if (millis() - m_last_change[channel] >= m_delay_between_change[channel])
-				{
-					int16_t next_value = m_old_value[channel];
-					if (m_target_value[channel] > next_value)
-					{
-						next_value++;
-					}
-					else
-					{
-						next_value--;
-					}
-
-					if (set(channel, next_value))
-					{
-						m_old_value[channel] = next_value;
-						m_last_change[channel] = millis();
-					}
-				}
-			}
-			else
-			{
-				if (set(channel, m_target_value[channel]))
-				{
-					m_old_value[channel] = m_target_value[channel];
-					m_last_change[channel] = millis();
-				}
+				pending = true;
+				if (uint32_t(now - m_last_change[channel]) < m_delay_between_change[channel]) continue;
+				next = m_old_value[channel] + (target > m_old_value[channel] ? 1 : -1);
 			}
 		}
+		if (!set(channel, next)) return;
+		immediate &= ~bit;
+		m_old_value[channel] = next;
+		m_last_change[channel] = millis();
+		if (next == target) m_pending_level_report[channel] = true;
+	}
+	if (!pending && health.probeDue(millis()))
+	{
+		const uint8_t result = dimmerBus.transfer(m_i2c_address);
+		health.record(result, millis());
 	}
 }
 
@@ -425,28 +439,10 @@ bool Dimmer::set(uint8_t channel, int16_t level)
 {
 	level = clampPercent(level);
 
-	if (millis() < m_i2c_backoff_until)
-	{
-		return false;
-	}
-
-	for (uint8_t attempt = 0; attempt <= I2C_WRITE_RETRIES; attempt++)
-	{
-		if (writeLevel(channel, level))
-		{
-			return true;
-		}
-
-		if (m_last_i2c_error_code == 2)
-		{
-			m_i2c_backoff_until = millis() + I2C_NACK_BACKOFF_MS;
-			break;
-		}
-
-		delay(2);
-	}
-
-	return false;
+	if (!health.ready(millis())) return false;
+	if (!writeLevel(channel, level)) return false;
+	confirmed |= 1 << channel;
+	return true;
 }
 
 bool Dimmer::writeLevel(uint8_t channel, int16_t level)
@@ -456,73 +452,9 @@ bool Dimmer::writeLevel(uint8_t channel, int16_t level)
 
 bool Dimmer::writeRawValue(uint8_t channel, uint8_t raw_value)
 {
-	Wire.beginTransmission(m_i2c_address);
-	Wire.write(BASE_CH + channel);
-	Wire.write(raw_value);
-	const uint8_t error_code = Wire.endTransmission();
-
-	if (error_code == 0)
-	{
-		return true;
-	}
-
-	handleI2cError(error_code);
-	return false;
-}
-
-void Dimmer::handleI2cError(uint8_t error_code)
-{
-	m_i2c_error_count++;
-	m_last_i2c_error_code = error_code;
-	m_last_i2c_error = millis();
-
-#ifdef MY_DEBUG_SKETCH
-	Serial.print(F("I2C error addr=0x"));
-	Serial.print(m_i2c_address, HEX);
-	Serial.print(F(" code="));
-	Serial.println(error_code);
-#endif
-
-	if (millis() - m_last_i2c_status_report >= I2C_ERROR_REPORT_COOLDOWN_MS)
-	{
-		reportI2cStatus(true);
-	}
-
-	if (Wire.getWireTimeoutFlag() || error_code == 5)
-	{
-		Wire.clearWireTimeoutFlag();
-		recoverI2cBus();
-	}
-}
-
-void Dimmer::recoverI2cBus()
-{
-	const unsigned long now = millis();
-	if (now - m_last_i2c_recovery < I2C_RECOVERY_COOLDOWN_MS)
-	{
-		return;
-	}
-	m_last_i2c_recovery = now;
-
-#ifdef MY_DEBUG_SKETCH
-	Serial.println(F("Recovering I2C bus"));
-#endif
-
-	pinMode(SDA, INPUT_PULLUP);
-	pinMode(SCL, OUTPUT);
-	digitalWrite(SCL, HIGH);
-	delayMicroseconds(5);
-
-	for (uint8_t pulse = 0; pulse < 9 && digitalRead(SDA) == LOW; pulse++)
-	{
-		digitalWrite(SCL, LOW);
-		delayMicroseconds(5);
-		digitalWrite(SCL, HIGH);
-		delayMicroseconds(5);
-	}
-
-	Wire.begin();
-	Wire.setWireTimeout(I2C_TIMEOUT_US, true);
+	const uint8_t code = dimmerBus.transfer(m_i2c_address, true, BASE_CH + channel, raw_value);
+	health.record(code, millis());
+	return code == 0;
 }
 
 void Dimmer::sendConfigValue(uint8_t child_id, uint8_t channel, uint8_t type)
@@ -552,9 +484,8 @@ void Dimmer::sendLevelValue(uint8_t channel)
 	MyMessage status_message(m_channel_0 + channel, V_STATUS);
 	MyMessage percentage_message(m_channel_0 + channel, V_PERCENTAGE);
 
-	send(status_message.set(m_target_value[channel] > 0 ? 1 : 0));
-	send(percentage_message.set(m_target_value[channel]));
-	m_last_reported_target[channel] = m_target_value[channel];
+	send(status_message.set(m_old_value[channel] > 0 ? 1 : 0));
+	send(percentage_message.set(m_old_value[channel]));
 	m_pending_level_report[channel] = false;
 }
 
@@ -594,7 +525,7 @@ void Dimmer::loadConfig()
 
 		m_delay_between_change[channel] = static_cast<unsigned long>(config.delay_seconds[channel]) * 10UL;
 		m_enable_dimmer_delay[channel] = config.delay_enabled[channel] != 0;
-		m_target_value[channel] = clampToChannelRange(channel, m_target_value[channel]);
+		if (m_target_value[channel] > 0) m_target_value[channel] = clampToChannelRange(channel, m_target_value[channel]);
 		m_old_value[channel] = clampToChannelRange(channel, m_old_value[channel]);
 	}
 }
