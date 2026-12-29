@@ -48,10 +48,12 @@ int main()
 	assert(sent.back().data=="75" && sent.back().type==V_PERCENTAGE);
 	a.reportI2cStatus(true);
 	assert(sent.back().data=="L4BFFFFFF4BFFFFFF");
+	assert(sent[sent.size()-4].data=="OK e=2");
+	const size_t recovered = sent.size();
 	assert(sent[sent.size()-3].data=="D0000000200000001000000");
 	tick+=60000;
 	a.update(); a.reportI2cStatus();
-	assert(sent[sent.size()-4].data=="OK e=2");
+	assert(sent.size()==recovered+1 && sent.back().data=="H00");
 	Wire.result[0x3e]=Wire.result[0x3f]=5;
 	tick+=15000;
 	a.update(); b.update();
@@ -98,4 +100,45 @@ int main()
 	b.reportSnapshot(request);
 	assert(sent.size()==1 && sent[0].sensor==23 && sent[0].type==V_TEXT);
 	assert(sent[0].data=="S012345ABCDEFFF0C5F00");
+
+	// Configuration writes and stable operation never repeat the diagnostic counters.
+	sent.clear();
+	tick=UINT32_MAX-20000;
+	Dimmer quiet;
+	quiet.init(0x3e,10,0,50);
+	quiet.update();
+	quiet.reportI2cStatus(true);
+	sent.clear();
+	for (int i=0; i<3; ++i)
+	{
+		MyMessage setting(31,V_VAR2);
+		quiet.handleConfigMsg(setting.set(30),30);
+		tick+=2000;
+		quiet.reportI2cStatus();
+	}
+	assert(sent.size()==3 && sent.back().sensor==31);
+	tick+=60000;
+	quiet.reportI2cStatus(false,false);
+	assert(sent.size()==3);
+	quiet.reportI2cStatus();
+	assert(sent.size()==4 && sent.back().type==V_VAR4 && sent.back().data=="H00");
+	tick+=299999;
+	quiet.reportI2cStatus();
+	assert(sent.size()==4);
+	++tick;
+	quiet.reportI2cStatus();
+	assert(sent.size()==5 && sent.back().data=="H00");
+	Wire.result[0x3e]=2;
+	quiet.update();
+	quiet.reportI2cStatus(false,false);
+	assert(sent.size()==9 && sent[5].data=="ERR c=2 e=1");
+	tick+=60000;
+	quiet.update();
+	quiet.reportI2cStatus();
+	assert(sent.size()==9);
+	Wire.result[0x3e]=0;
+	tick+=6000;
+	quiet.update();
+	quiet.reportI2cStatus();
+	assert(sent.size()==13 && sent[9].data=="OK e=2");
 }

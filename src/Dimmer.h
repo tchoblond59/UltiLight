@@ -30,7 +30,7 @@ public:
 	bool handleConfigMsg(const MyMessage &message, uint8_t config_channel_0);
 	void reportSnapshot(const MyMessage &request);
 	void reportConfig(uint8_t config_channel_0);
-	void reportI2cStatus(bool force = false);
+	void reportI2cStatus(bool force = false, bool allowHeartbeat = true);
 	void reportPendingLevels(unsigned long min_interval_ms);
 	void setLevel(uint8_t channel, int16_t level, bool no_delay = false, bool allow_off = false);
 	void enableDimmerTime(uint8_t channel);
@@ -72,6 +72,8 @@ private:
 	int m_eeprom_offset;
 	uint8_t m_i2c_status_child_id;
 	unsigned long m_last_i2c_status_report;
+	uint32_t m_lastHeartbeat;
+	uint8_t m_reportedCode;
 	unsigned long m_last_level_report;
 };
 

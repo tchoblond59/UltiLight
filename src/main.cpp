@@ -9,6 +9,7 @@
 #include "I2cBusManager.h"
 #include "Relay.h"
 
+static uint32_t lastCommand = 0;
 Dimmer dimmer1;
 Dimmer dimmer2;
 Relay array_relay[RELAY_COUNT];
@@ -144,8 +145,9 @@ void loop()
 	}
 	else
 	{
-		dimmer1.reportI2cStatus();
-		dimmer2.reportI2cStatus();
+		const bool quiet = uint32_t(millis() - lastCommand) >= I2C_RADIO_QUIET_MS;
+		dimmer1.reportI2cStatus(false, quiet);
+		dimmer2.reportI2cStatus(false, quiet);
 		if (millis() - last_battery_report >= BATTERY_REPORT_INTERVAL_MS)
 		{
 			sendBatteryLevel(MAINS_POWERED_BATTERY_LEVEL);
@@ -164,6 +166,7 @@ void loop()
 void receive(const MyMessage &message)
 {
 	if (message.isEcho()) return;
+	lastCommand = millis();
 	if (message.getCommand() == C_REQ && message.type == V_TEXT)
 	{
 		dimmer1.reportSnapshot(message);

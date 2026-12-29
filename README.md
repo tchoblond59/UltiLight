@@ -1,4 +1,4 @@
-# UltiLight V2.2
+# UltiLight V2.3
 
 Firmware PlatformIO pour une carte **Arduino Uno** utilisée comme noeud
 **MySensors RFM69**. Le noeud pilote deux modules I2C **4CH AC LED Dimmer**
@@ -355,20 +355,20 @@ pour forcer l’arrêt même si le minimum configuré est positif.
 
 ### Format des rapports
 
-Toutes les 60 secondes ou après changement de diagnostic (au minimum cinq secondes
-entre rapports), chaque enfant envoie les quatre SET suivants dans l’ordre.
+Depuis la V2.3, chaque variateur transmet les quatre SET au démarrage et lors des changements de code I²C (apparition, évolution ou fin de défaut), avec au moins cinq secondes entre rapports. Les échecs répétés de même code sont comptés localement. Un réglage du variateur ne provoque aucun rapport de diagnostic.
+
+En régime stable, chaque enfant 50 ou 51 émet seulement un SET V_VAR4 (27) toutes les cinq minutes, décalé par rapport à l’autre enfant. La valeur H suivie de deux chiffres hexadécimaux donne le code I²C courant, sans compteur. Les signaux de présence attendent dix secondes sans commande. Installer le plugin compatible avant de flasher la carte pour éviter une fausse alerte de silence.
 Les champs complémentaires sont en hexadécimal majuscule, de largeur fixe,
 chiffre de poids fort en premier. La longueur maximale est de 23 octets.
 
 | Type | Exemple | Contenu |
 | --- | --- | --- |
-| 47 V_TEXT | `ERR c=2 e=49` ou `OK e=49` | Format historique, compteur modulo 65 536, erreur en cours ou dans les 60 dernières secondes |
+| 47 V_TEXT | `ERR c=2 e=49` ou `OK e=49` | Format historique, compteur modulo 65 536, erreur en cours ou incident bref pendant la temporisation |
 | 24 V_VAR1 | `D000000010000000102000F` | D, erreurs (8), incidents (8), code courant (2), secondes depuis ACK (4) |
 | 25 V_VAR2 | `U00000E100000000204` | U, secondes de fonctionnement (8), récupérations communes (8), MCUSR (2) |
 | 26 V_VAR3 | `L4BFFFFFF32FFFFFF` | L, consignes puis dernières écritures acquittées, quatre canaux par groupe, deux chiffres par canal |
 
-Le code courant 00 indique une transaction réussie. Le rapport historique peut
-encore indiquer ERR juste après la reprise. Codes 1 à 5 dans l’ordre des erreurs
+Le code courant 00 indique une transaction réussie. Un incident bref est signalé avant son retour à la normale. Codes 1 à 5 dans l’ordre des erreurs
 Wire (taille, adresse, données, autre, timeout). FFFF signifie qu’aucun ACK n’a été
 reçu, FFFE signifie au moins 65 534 secondes. FF indique un niveau inconnu.
 Les compteurs 32 bits sont réinitialisés au démarrage. MCUSR peut avoir été effacé

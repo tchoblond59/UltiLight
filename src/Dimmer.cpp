@@ -11,6 +11,9 @@ void Dimmer::init(uint8_t i2c_address, uint8_t channel_0, int eeprom_offset, uin
 	m_eeprom_offset = eeprom_offset;
 	m_i2c_status_child_id = i2c_status_child_id;
 	m_last_i2c_status_report = 0;
+	m_reportedCode = 0;
+	// Stagger the first signals, then keep the two radioslots apart.
+	m_lastHeartbeat = millis() - I2C_HEARTBEAT_MS + (i2c_status_child_id == CHILD_ID_DIMMER1_I2C_STATUS ? 45000UL : 135000UL);
 	m_last_level_report = 0;
 
 	for (uint8_t channel = 0; channel < CHANNELS; channel++)
@@ -205,24 +208,42 @@ void Dimmer::reportTelemetry()
 	send(msg.set(data));
 }
 
-void Dimmer::reportI2cStatus(bool force)
+void Dimmer::reportI2cStatus(bool force, bool allowHeartbeat)
 {
 	const uint32_t now = millis();
 	const uint32_t elapsed = now - m_last_i2c_status_report;
-	if (!force && elapsed < I2C_STATUS_REPORT_INTERVAL_MS &&
-		(!health.changed || elapsed < I2C_ERROR_REPORT_COOLDOWN_MS)) return;
+	if (!force && (!health.changed || elapsed < I2C_ERROR_REPORT_COOLDOWN_MS))
+	{
+		if (allowHeartbeat && !health.changed && elapsed >= I2C_RADIO_QUIET_MS &&
+			uint32_t(now - m_lastHeartbeat) >= I2C_HEARTBEAT_MS)
+		{
+			// A heartbeat contains only the live bus code, never the counter.
+			char data[4] = "H";
+			hexField(data + 1, health.code, 2);
+			MyMessage heartbeat(m_i2c_status_child_id, V_VAR4);
+			send(heartbeat.set(data));
+			m_lastHeartbeat = now;
+		}
+		return;
+	}
 
-	// Preserve the 16-bit V2 counter on V_TEXT. D carries the full counter.
+	// Preserve a transient failure that cleared inside the cooldown, then report recovery once.
+	uint8_t code = health.code;
+	if (!code && !m_reportedCode && health.changed && health.recent(now))
+		code = health.lastErrorCode;
+	health.changed = code != health.code;
+	if (!force && code == m_reportedCode) return;
+
 	char status[24];
-	if (health.code || health.recent(now))
-		snprintf(status, sizeof(status), "ERR c=%u e=%u", (unsigned)health.lastErrorCode, (unsigned)(uint16_t)health.errors);
+	if (code)
+		snprintf(status, sizeof(status), "ERR c=%u e=%u", (unsigned)code, (unsigned)(uint16_t)health.errors);
 	else
 		snprintf(status, sizeof(status), "OK e=%u", (unsigned)(uint16_t)health.errors);
 
 	MyMessage message(m_i2c_status_child_id, V_TEXT);
 	send(message.set(status));
 	m_last_i2c_status_report = now;
-	health.changed = false;
+	m_reportedCode = code;
 	reportTelemetry();
 }
 
