@@ -28,6 +28,7 @@ public:
 	void init(uint8_t i2c_address, uint8_t channel_0, int eeprom_offset, uint8_t i2c_status_child_id);
 	void handleMsg(const MyMessage &message);
 	bool handleConfigMsg(const MyMessage &message, uint8_t config_channel_0);
+	void reportSnapshot(const MyMessage &request);
 	void reportConfig(uint8_t config_channel_0);
 	void reportI2cStatus(bool force = false);
 	void reportPendingLevels(unsigned long min_interval_ms);

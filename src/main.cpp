@@ -163,7 +163,14 @@ void loop()
 
 void receive(const MyMessage &message)
 {
-	if (message.getCommand() != C_SET || message.isEcho()) return;
+	if (message.isEcho()) return;
+	if (message.getCommand() == C_REQ && message.type == V_TEXT)
+	{
+		dimmer1.reportSnapshot(message);
+		dimmer2.reportSnapshot(message);
+		return;
+	}
+	if (message.getCommand() != C_SET) return;
 	if (dimmer1.handleConfigMsg(message, CHILD_ID_DIMMER1_CONFIG))
 	{
 		return;

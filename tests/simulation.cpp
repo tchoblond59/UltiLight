@@ -85,4 +85,17 @@ int main()
 	tick+=100;
 	a.update();
 	assert(Wire.bytes[1]==48);
+
+	b.setDimmerDelay(3,255);
+	b.setMinValue(3,12);
+	b.setMaxValue(3,95);
+	b.disableDimmerTime(3);
+	sent.clear();
+	MyMessage request(23,V_TEXT);
+	b.reportSnapshot(request.set("Rbad"));
+	a.reportSnapshot(request.set("R012345ABCDEF"));
+	assert(sent.empty());
+	b.reportSnapshot(request);
+	assert(sent.size()==1 && sent[0].sensor==23 && sent[0].type==V_TEXT);
+	assert(sent[0].data=="S012345ABCDEFFF0C5F00");
 }

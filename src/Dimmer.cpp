@@ -152,6 +152,30 @@ static char *hexField(char *out, uint32_t value, uint8_t digits)
 	return out + digits;
 }
 
+// C_REQ/V_TEXT on the light child: echo the request ID and all four settings
+// in one packet. No EEPROM or output writes.
+void Dimmer::reportSnapshot(const MyMessage &request)
+{
+	if (request.sensor < m_channel_0 || request.sensor >= m_channel_0 + CHANNELS) return;
+	const char *token = request.getString();
+	if (!token || token[0] != 'R' || request.getLength() != 13) return;
+	char data[22];
+	data[0] = 'S';
+	for (uint8_t i = 1; i <= 12; ++i)
+	{
+		char c = token[i];
+		if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) return;
+		data[i] = c;
+	}
+	uint8_t channel = request.sensor - m_channel_0;
+	char *p = hexField(data + 13, getDimmerDelaySeconds(channel), 2);
+	p = hexField(p, m_min_light_value[channel], 2);
+	p = hexField(p, m_max_light_value[channel], 2);
+	hexField(p, m_enable_dimmer_delay[channel] ? 1 : 0, 2);
+	MyMessage response(request.sensor, V_TEXT);
+	send(response.set(data));
+}
+
 void Dimmer::reportTelemetry()
 {
 	static_assert(MAX_PAYLOAD_SIZE >= 23, "UltiLight telemetry needs 23 bytes");

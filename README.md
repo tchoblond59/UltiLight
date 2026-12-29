@@ -1,4 +1,4 @@
-# UltiLight V2.1
+# UltiLight V2.2
 
 Firmware PlatformIO pour une carte **Arduino Uno** utilisée comme noeud
 **MySensors RFM69**. Le noeud pilote deux modules I2C **4CH AC LED Dimmer**
@@ -128,6 +128,12 @@ Chaque canal dimmer accepte:
 
 Le minimum anti-scintillement ne s'applique qu'aux niveaux allumés. Il sert à
 éviter les valeurs trop basses qui font clignoter certains spots LED dimmables.
+
+## Lecture des réglages depuis LaraHome
+
+Depuis la version 2.2, une demande MySensors `C_REQ/V_TEXT` sur une sortie 10 à 13 ou 20 à 23 permet de lire les quatre réglages actifs sans modifier la sortie ni l’EEPROM. La charge utile est `R` suivie de 12 chiffres hexadécimaux majuscules identifiant la demande.
+
+La réponse `C_SET/V_TEXT` sur la même sortie contient `S`, le même identifiant puis quatre octets hexadécimaux dans l’ordre durée en secondes, minimum, maximum, fondu activé (00 ou 01). Par exemple, `S012345ABCDEFFF0C5F00` indique 255 secondes, 12 %, 95 % et un fondu désactivé.
 
 ## Variables de configuration
 

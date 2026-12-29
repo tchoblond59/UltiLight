@@ -9,6 +9,8 @@ struct MyMessage {
 	void setType(uint8_t t) { type=t; }
 	MyMessage &set(int v) { data=std::to_string(v); return *this; }
 	MyMessage &set(const char *v) { data=v; return *this; }
+	const char *getString() const { return data.c_str(); }
+	uint8_t getLength() const { return data.size(); }
 	int getInt() const { return std::stoi(data); }
 	bool getBool() const { return getInt()!=0; }
 };
